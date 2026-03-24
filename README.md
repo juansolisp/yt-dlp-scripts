@@ -160,3 +160,134 @@ dlplaylist "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx"
 #     01 - Artist A - Track One.mp3
 #     02 - Artist B - Track Two.mp3
 ```
+
+---
+
+## Tutorial: Spotify playlist → YouTube → local MP3s
+
+This workflow lets you migrate any Spotify playlist to your local music library as DJ-ready MP3s with proper metadata, using [TuneMyMusic](https://www.tunemymusic.com/es/transfer/spotify-to-youtube) as the bridge.
+
+### Overview
+
+```
+Spotify playlist
+      ↓  TuneMyMusic (free, browser-based)
+YouTube playlist (your YouTube account)
+      ↓  dlplaylist
+~/Music/<Playlist Name>/  (MP3s with ID3 tags + album art)
+```
+
+---
+
+### Step 1 — Transfer the Spotify playlist to YouTube
+
+1. Go to **[tunemymusic.com/es/transfer/spotify-to-youtube](https://www.tunemymusic.com/es/transfer/spotify-to-youtube)**
+2. Click **"Let's start"**
+3. **Source: Spotify**
+   - Click **"Load from Spotify"** and log in with your Spotify account
+   - Select the playlist you want to transfer
+   - Click **"Next: Select destination"**
+4. **Destination: YouTube**
+   - Click **"YouTube"** and log in with your Google account
+   - TuneMyMusic will search YouTube for each track and create a new YouTube playlist automatically
+   - Unmatched tracks will be flagged — you can skip or manually find them
+5. Click **"Start moving my music"**
+6. Wait for the transfer to complete (may take a few minutes for large playlists)
+7. Once done, click **"Go to YouTube playlist"** — copy the URL from your browser's address bar
+
+The URL will look like:
+```
+https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+> **Tip:** TuneMyMusic free tier transfers up to 500 tracks. For larger playlists, split them or use the paid plan.
+
+---
+
+### Step 2 — Download the YouTube playlist
+
+With the URL copied, run:
+
+```sh
+dlplaylist "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+```
+
+This downloads every track in the playlist to:
+
+```
+~/Music/<Playlist Name>/
+  01 - Artist - Title.mp3
+  02 - Artist - Title.mp3
+  ...
+```
+
+yt-dlp automatically names each file from the YouTube video title. Since most official music uploads follow the `Artist - Title` convention, the `--metadata-from-title` regex will correctly split them into separate ID3 Artist and Title fields.
+
+---
+
+### Step 3 — Import into your DJ software
+
+#### Mixxx
+1. Open Mixxx → **Library** (left sidebar)
+2. Right-click **Music Library** → **Add new directory**
+3. Navigate to `~/Music/<Playlist Name>` and confirm
+4. Mixxx scans the folder and reads ID3 tags — tracks appear with correct Artist/Title
+
+#### Serato DJ
+1. Open Serato → **Files** tab (bottom left)
+2. Navigate to `~/Music/<Playlist Name>`
+3. Drag the folder onto the **Crates** panel to create a new crate
+4. Serato reads `TPE1`/`TIT2` tags; the `01 -` numeric prefix keeps tracks in Spotify order
+
+#### rekordbox
+1. Open rekordbox → **File → Import folder**
+2. Select `~/Music/<Playlist Name>`
+3. rekordbox imports all tracks with embedded art and ID3 tags
+4. Right-click the imported tracks → **Analyze** to generate waveforms and beatgrids
+5. To preserve playlist order, sort the collection view by **Filename** (the `01 -` prefix ensures correct order)
+
+---
+
+### Handling unmatched tracks
+
+TuneMyMusic may not find every track on YouTube (region locks, unavailable videos, etc.). For those:
+
+1. Search for the track manually on YouTube
+2. Copy the individual video URL
+3. Download it with `dlsong`:
+
+```sh
+dlsong "https://www.youtube.com/watch?v=XXXXXXXXXXX"
+# → ~/Music/Artist - Title.mp3
+```
+
+Then move it into the playlist folder manually:
+
+```sh
+mv ~/Music/"Artist - Title.mp3" ~/Music/"Playlist Name/99 - Artist - Title.mp3"
+```
+
+Use a high index number (`99 -`) or adjust the prefix to place it at the correct position in the playlist order.
+
+---
+
+### Full end-to-end example
+
+```sh
+# 1. After TuneMyMusic finishes, copy your new YouTube playlist URL
+#    e.g. https://www.youtube.com/playlist?list=PLabc123...
+
+# 2. Download the entire playlist
+dlplaylist "https://www.youtube.com/playlist?list=PLabc123..."
+
+# Output:
+# ~/Music/My Spotify Playlist/
+#   01 - Daft Punk - Get Lucky.mp3
+#   02 - Disclosure - Latch.mp3
+#   03 - Caribou - Can't Do Without You.mp3
+#   ...
+
+# 3. Handle any tracks TuneMyMusic missed
+dlsong "https://www.youtube.com/watch?v=XXXXXXXXXXX"
+mv ~/Music/"Artist - Title.mp3" ~/Music/"My Spotify Playlist/07 - Artist - Title.mp3"
+```
