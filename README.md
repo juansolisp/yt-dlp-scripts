@@ -36,6 +36,14 @@ Source in your shell profile (`.bashrc`, `.profile`, etc.):
 . ~/yt-dlp-scripts/yt-dlp.sh
 ```
 
+### Option C — Windows (PowerShell / CMD)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Installs yt-dlp, ffmpeg and Deno via winget, loads `yt-dlp.ps1` from your PowerShell profile, and adds `bin\` to PATH so the same commands work in CMD. Full guide (in Spanish): **[WINDOWS.md](WINDOWS.md)**.
+
 ---
 
 ## Functions

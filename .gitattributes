@@ -1,0 +1,7 @@
+# Shell scripts must keep LF or bash/zsh choke on \r
+*.sh   text eol=lf
+*.zsh  text eol=lf
+# Windows scripts: batch files are only reliable with CRLF
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+*.md   text
