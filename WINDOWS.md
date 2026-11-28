@@ -250,17 +250,13 @@ Para ver tus archives: `explorer "$env:LOCALAPPDATA\yt-dlp\archives"`
 
 ## 5. Diferencias con la versión sh/zsh
 
-- **El archivo se sigue llamando `Artist - Title.mp3`** y las etiquetas Artist/Title se separan igual. Por dentro se usa `--parse-metadata` hacia campos `meta_*` en lugar de la opción obsoleta `--metadata-from-title`.
-- **Las variables de entorno sí se aplican.** En los scripts `.sh`/`.zsh` hay un bug que hace que se ignoren; ver la nota al final.
-- **Género, álbum y album artist** aceptan cualquier texto (espacios, `:`, paréntesis, `%`).
-- **`YTDLP_SQUARE_THUMB` funciona en todos los comandos de audio.** El recorte se hace al convertir la miniatura, porque el paso de incrustado copia streams y no puede aplicar filtros.
-- **`dlmix`** sabe exactamente qué archivo descargó (`--print-to-file`), en vez de adivinar con el último `.info.json` de la carpeta. Además:
-  - el cue usa frames reales (`MM:SS:FF`)
-  - agrega `PERFORMER` cuando el título del capítulo es `Artist - Track`
-  - usa el tipo `WAVE` para FLAC, como pide la especificación
-  - guarda el archivo en UTF-8 con BOM para que foobar2000 lea bien los acentos
-- **`dlchannel`** usa el mismo archive para `…/@Artist` y `…/@Artist/videos`.
-- **No hay `compdef` de zsh**, pero PowerShell autocompleta rutas en el argumento `outdir` con **Tab**.
+Desde la corrección de los scripts `.sh`/`.zsh` (ver la nota al final), las dos versiones se comportan igual: mismas etiquetas, mismos nombres de archivo y las mismas variables `YTDLP_*`. Lo que cambia es propio de cada sistema:
+
+- **Archives** en `%LOCALAPPDATA%\yt-dlp\archives` en vez de `~/.local/share/yt-dlp/archives`.
+- **`dlmix` no necesita `jq`.** PowerShell lee el `.info.json` por sí mismo; en Linux/macOS `jq` es opcional y solo hace falta para usar los capítulos de YouTube.
+- **El `.cue` se guarda en UTF-8 con BOM** para que foobar2000 en Windows lea bien los acentos. En Linux/macOS se guarda en UTF-8 sin BOM.
+- **Autocompletado:** no hay `compdef` de zsh, pero PowerShell autocompleta rutas en el argumento `outdir` con **Tab**.
+- **CMD:** los comandos también funcionan desde CMD gracias a los `.cmd` de `bin\`.
 
 ---
 
@@ -321,12 +317,19 @@ winget uninstall yt-dlp.yt-dlp; winget uninstall Gyan.FFmpeg; winget uninstall D
 
 ---
 
-## Nota: bugs en `yt-dlp.sh` / `yt-dlp.zsh`
+## Nota: bugs corregidos en `yt-dlp.sh` / `yt-dlp.zsh`
 
-Estos bugs se encontraron al portar los scripts. La versión de Windows no los tiene:
+Estos bugs se encontraron al portar los scripts a Windows. Ya están corregidos también en `yt-dlp.sh`, y `yt-dlp.zsh` ahora carga ese mismo código, así que no pueden volver a aparecer en uno solo de los dos:
 
-1. **Las variables de entorno se ignoran.** Las funciones guardan los argumentos en `_cookies`, `_genre_args`, `_thumb_args`, `_archive_args`, `_aalb_args` y `_date_args`, pero luego pasan `$cookies`, `$genre_args`, etc., sin el guion bajo, y esas variables están vacías. Por eso `YTDLP_COOKIES_BROWSER`, `YTDLP_GENRE`, `YTDLP_SQUARE_THUMB`, `YTDLP_ARCHIVE` (en dlplaylist/dlalbum), `YTDLP_ALBUM_ARTIST` y `YTDLP_DATE_AFTER` no tienen efecto.
-2. **`--parse-metadata "genre:House"` y `"album:Nombre"` no escriben ese valor.** yt-dlp lo interpreta como "toma el campo `genre` y aplícale la regex `House`".
-3. **`--metadata-from-title` reescribe `title`** antes de calcular el nombre del archivo, así que el archivo queda como `Title.mp3` y no como `Artist - Title.mp3`.
-4. **`YTDLP_SQUARE_THUMB` aplica `-vf` en EmbedThumbnail**, que para MP3 copia streams (`-c copy`), así que el filtro no se puede aplicar.
-5. **`dlmix` elige el `.info.json` con `ls | tail -1`**, que es el último en orden alfabético y no necesariamente el que se acaba de descargar.
+1. **Las variables de entorno se ignoraban.** Las funciones guardaban los argumentos en `_cookies`, `_genre_args`, etc., pero luego pasaban `$cookies`, `$genre_args`, que estaban vacías. `YTDLP_COOKIES_BROWSER`, `YTDLP_GENRE`, `YTDLP_SQUARE_THUMB`, `YTDLP_ARCHIVE` (en dlplaylist/dlalbum), `YTDLP_ALBUM_ARTIST` y `YTDLP_DATE_AFTER` no tenían efecto.
+2. **`--parse-metadata "genre:House"` y `"album:Nombre"` no escribían ese valor.** yt-dlp lo interpreta como "toma el campo `genre` y aplícale la regex `House`". Ahora se usa `--parse-metadata` + `--replace-in-metadata`, que acepta cualquier texto.
+3. **`--metadata-from-title` reescribía `title`** antes de calcular el nombre del archivo, así que el archivo quedaba como `Title.mp3` y no como `Artist - Title.mp3`. Ahora se usan campos `meta_*`.
+4. **`YTDLP_SQUARE_THUMB` aplicaba `-vf` en EmbedThumbnail**, que para MP3 copia streams (`-c copy`), así que el filtro no se podía aplicar. Ahora el recorte se hace al convertir la miniatura.
+5. **`dlmix` elegía el `.info.json` con `ls | tail -1`**, que es el último en orden alfabético y no necesariamente el recién descargado. Ahora usa `--print-to-file`.
+
+De paso, la versión sh también ganó lo que ya tenía la de Windows:
+- `--no-playlist` en `dlsong`/`dlflac`/`dlvideo`, para que un enlace `watch?v=…&list=…` no descargue la lista entera;
+- cue con frames reales, `PERFORMER` y `WAVE` para FLAC;
+- `YTDLP_COOKIES_FILE`;
+- un archive compartido para `…/@Artist` y `…/@Artist/videos`;
+- los comandos devuelven el código de salida de yt-dlp.
