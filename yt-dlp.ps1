@@ -121,8 +121,10 @@ function Add-YtdlpSquareThumbArgs($List) {
 }
 
 # Turn a URL (or any seed text) into a safe archive file path.
-function Get-YtdlpArchivePath([string]$Seed) {
+function Get-YtdlpArchivePath([string]$Seed, [switch]$Literal) {
+  # -Literal: $Seed is already a name (an album), not a URL to take the last segment of.
   $name = $env:YTDLP_ARCHIVE_NAME
+  if (-not $name -and $Literal) { $name = $Seed }
   if (-not $name) {
     # Drop trailing slash and channel tab suffixes so ".../@Artist/videos"
     # and ".../@Artist" share one archive, then keep the last URL segment.
@@ -180,7 +182,7 @@ function Invoke-Ytdlp($List) {
 function Format-YtdlpCueTime([double]$Seconds) {
   if ($Seconds -lt 0) { $Seconds = 0 }
   $whole  = [math]::Floor($Seconds)
-  $frames = [int][math]::Floor(($Seconds - $whole) * 75)
+  $frames = [math]::Min(74, [int][math]::Floor(($Seconds - $whole) * 75 + 0.0001))
   $min    = [int][math]::Floor($whole / 60)
   $sec    = [int]($whole % 60)
   return ('{0:D2}:{1:D2}:{2:D2}' -f $min, $sec, $frames)
@@ -380,9 +382,7 @@ function dlalbum {
   $archive = ''
   $before = 0
   if ($env:YTDLP_ARCHIVE -eq '1') {
-    $seed = $env:YTDLP_ARCHIVE_NAME
-    if (-not $seed) { $seed = $Album }
-    $archive = Get-YtdlpArchivePath $seed
+    $archive = Get-YtdlpArchivePath $Album -Literal
     $before = Get-YtdlpLineCount $archive
     Add-YtdlpArgs $a @('--download-archive', $archive)
   }

@@ -22,6 +22,8 @@ Add to your `~/.zshrc`:
 source ~/yt-dlp-scripts/yt-dlp.zsh
 ```
 
+`yt-dlp.zsh` loads the functions from `yt-dlp.sh` (one shared copy of the code) and adds tab completion, so keep both files in the same folder.
+
 Then reload:
 
 ```zsh
@@ -70,8 +72,9 @@ These apply to the relevant functions — set them inline before the command or 
 | Variable | Default | Functions | Description |
 |---|---|---|---|
 | `YTDLP_COOKIES_BROWSER` | _(unset)_ | all | Pass browser cookies — required for age-restricted or private content. Values: `firefox`, `chrome`, `chromium`, `brave`, `edge` |
-| `YTDLP_GENRE` | _(unset)_ | most | Write a genre string to the `TCON` ID3 frame |
-| `YTDLP_SQUARE_THUMB` | `0` | dlsong, dlflac, dlplaylist | Crop thumbnail to 1:1 square before embedding (Serato/rekordbox prefer square art) |
+| `YTDLP_COOKIES_FILE` | _(unset)_ | all | Path to a Netscape `cookies.txt` file (alternative to browser cookies) |
+| `YTDLP_GENRE` | _(unset)_ | all audio commands | Write a genre to the `TCON` ID3 frame. Any text works, including spaces and symbols (`"Deep House"`, `"Drum & Bass"`) |
+| `YTDLP_SQUARE_THUMB` | `0` | all audio commands | Crop thumbnail to 1:1 square before embedding (Serato/rekordbox prefer square art) |
 | `YTDLP_ARCHIVE` | `0` | dlplaylist, dlalbum | Enable `--download-archive` for resumable downloads |
 | `YTDLP_ARCHIVE_NAME` | _(url-derived)_ | dlplaylist, dlalbum, dlchannel | Override the archive file name |
 | `YTDLP_DATE_AFTER` | _(unset)_ | dlchannel | Only download videos uploaded after this date (`YYYYMMDD`) |
@@ -243,12 +246,16 @@ Example cue sheet:
 TITLE "Bicep Live at Fabric 2019"
 FILE "Bicep Live at Fabric 2019.mp3" MP3
   TRACK 01 AUDIO
+    PERFORMER "Bicep"
     TITLE "Glue"
     INDEX 01 00:00:00
   TRACK 02 AUDIO
+    PERFORMER "Bicep"
     TITLE "Atlas"
     INDEX 01 08:32:00
 ```
+
+Times are `MM:SS:FF` (75 frames per second; minutes go past 59 for long sets). Track names in `Artist - Track` form get a `PERFORMER` line. FLAC files are listed as `WAVE`, as the cue format requires for lossless audio.
 
 **Using the cue sheet:**
 - **foobar2000** — open the `.cue` file directly; each timestamp becomes a navigable track
@@ -281,7 +288,7 @@ The `Artist - Title` filename pattern and the ID3 tags written by these scripts 
 | Date | `TDRC` | Upload date |
 | Comment | `COMM` | Original URL and description |
 
-The `--metadata-from-title "(?P<artist>.+?) - (?P<title>.+)"` regex splits video titles formatted as `"Artist - Title"` and writes them into the correct separate ID3 fields. Without this, the full video title lands in the Title field and the Artist field is left blank.
+The `--parse-metadata "title:(?P<meta_artist>.+?) - (?P<meta_title>.+)"` rule splits video titles formatted as `"Artist - Title"` and writes them into the correct separate ID3 fields. Without this, the full video title lands in the Title field and the Artist field is left blank. The `meta_` prefix changes only the tags, so the file keeps the full `Artist - Title` name. Fixed values (genre, album, album artist) are written with `--parse-metadata` + `--replace-in-metadata`, so they can contain any text.
 
 The `TRCK` tag is written from `playlist_index` via `--parse-metadata "%(playlist_index)s:%(track_number)s"`. This means DJ software can sort tracks by tag rather than relying on the filename prefix alone.
 
@@ -334,7 +341,7 @@ dlchannel  "https://soundcloud.com/artist"
 dlsearch   "track name"   # set YTDLP_SEARCH_PREFIX=scsearch for SoundCloud search
 ```
 
-SoundCloud tracks often include native `artist` metadata — `--metadata-from-title` is harmless when native tags are already present. Private or age-restricted tracks require cookies:
+SoundCloud tracks often include native `artist` metadata — the title split is harmless when native tags are already present. Private or age-restricted tracks require cookies:
 ```sh
 YTDLP_COOKIES_BROWSER=firefox dlsong "https://soundcloud.com/..."
 ```

@@ -13,16 +13,22 @@
 #
 # ENVIRONMENT VARIABLES (apply to relevant functions)
 #   YTDLP_COOKIES_BROWSER=firefox|chrome   — pass browser cookies (age-restricted / private)
-#   YTDLP_GENRE="House"                    — write TCON (genre) ID3 tag
-#   YTDLP_SQUARE_THUMB=1                   — crop thumbnail to square via ffmpeg
+#   YTDLP_COOKIES_FILE=/path/cookies.txt   — pass a Netscape cookies.txt file instead
+#   YTDLP_GENRE="Deep House"               — write TCON (genre) tag (all audio commands)
+#   YTDLP_SQUARE_THUMB=1                   — crop cover art to a 1:1 square (all audio commands)
 #   YTDLP_ARCHIVE=1                        — enable --download-archive (dlplaylist/dlalbum)
 #   YTDLP_ARCHIVE_NAME="name"              — override archive file name
+#   YTDLP_ALBUM_ARTIST="Various Artists"   — write TPE2 (album artist) tag (dlalbum)
 #   YTDLP_DATE_AFTER=YYYYMMDD              — only download videos after date (dlchannel)
 #   YTDLP_VIDEO_FORMAT="bestvideo+bestaudio/best"  — override video format (dlvideo)
-#   YTDLP_MIX_FORMAT=mp3|flac             — audio format for dlmix (default: mp3)
+#   YTDLP_MIX_FORMAT=mp3|flac              — audio format for dlmix (default: mp3)
+#   YTDLP_SEARCH_PREFIX=ytsearch|scsearch  — search site for dlsearch (default: ytsearch)
+#
+# Values may contain spaces, colons, parentheses and other symbols.
 #
 # SOURCE THIS FILE:
 #   . ~/yt-dlp-scripts/yt-dlp.sh
+# (zsh users source yt-dlp.zsh, which loads this file and adds tab completion)
 #
 # ────────────────────────────────────────────────────────────────────────────
 # OUTPUT NAMING CONVENTION
@@ -42,11 +48,13 @@
 # METADATA FIELDS WRITTEN (ID3v2 / MP4)
 # ──────────────────────────────────────
 #   --embed-thumbnail   → APIC (album art) — displayed in all DJ software
-#   --add-metadata      → writes available fields: title, artist, album,
+#   --embed-metadata    → writes available fields: title, artist, album,
 #                         upload date, description, webpage URL
-#   --metadata-from-title → extracts Artist and Title from the video title
-#                           using the regex  "Artist - Title"
-#                           and maps them to ID3 TPE1 (Artist) + TIT2 (Title)
+#   --parse-metadata "title:(?P<meta_artist>.+?) - (?P<meta_title>.+)"
+#                       → splits an "Artist - Title" video title into
+#                         ID3 TPE1 (Artist) + TIT2 (Title). The meta_ prefix
+#                         only changes the tags, so the file name keeps the
+#                         full "Artist - Title" video title.
 #
 # PLAYLIST NAMING CONVENTION
 # ──────────────────────────
@@ -61,6 +69,29 @@
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
 
+# Argument list. POSIX sh has no arrays, so each argument is appended to
+# $_ytdlp_args single-quoted, and _ytdlp_run expands it with eval. This keeps
+# values with spaces or symbols (genre, album, cookie paths) as one argument.
+_ytdlp_reset() { _ytdlp_args=''; }
+
+_ytdlp_add() {
+  for _ya_w in "$@"; do
+    _ya_q=$(printf '%s' "$_ya_w" | sed "s/'/'\\\\''/g")
+    _ytdlp_args="$_ytdlp_args '$_ya_q'"
+  done
+}
+
+_ytdlp_run() { eval "yt-dlp $_ytdlp_args"; }
+
+_ytdlp_usage() { printf 'Usage: %s\n' "$1" >&2; }
+
+_ytdlp_check() {
+  if ! command -v yt-dlp > /dev/null 2>&1; then
+    printf '[yt-dlp] yt-dlp was not found on PATH.\n' >&2
+    return 1
+  fi
+}
+
 # Resolve output directory: use $1 if provided, otherwise ~/Music
 _ytdlp_outdir() {
   if [ -n "${1:-}" ]; then
@@ -70,9 +101,51 @@ _ytdlp_outdir() {
   fi
 }
 
-# Derive a safe archive file name from a URL (uses last path segment / query value)
+# Extract-audio + best quality + cover art + tags (shared by every audio command)
+_ytdlp_audio_args() {
+  _ytdlp_add -x --audio-format "$1" --audio-quality 0 --embed-thumbnail --embed-metadata
+}
+
+# "Artist - Title" → separate Artist (TPE1) and Title (TIT2) tags, file name untouched.
+# Titles without " - " are left alone (yt-dlp prints a harmless "Could not interpret").
+_ytdlp_title_parse() {
+  _ytdlp_add --parse-metadata 'title:(?P<meta_artist>.+?) - (?P<meta_title>.+)'
+}
+
+# Write a fixed tag value (genre, album, album_artist) to every file.
+# Two steps so ANY text works: copy a field that always exists (id) into
+# meta_<field>, then replace its whole content with the value.
+# ("--parse-metadata genre:House" would instead read "House" as a regex.)
+_ytdlp_const_meta() {
+  [ -n "$2" ] || return 0
+  _cm_val=$(printf '%s' "$2" | sed 's/\\/\\\\/g')   # re.sub replacement: escape backslashes
+  _ytdlp_add --parse-metadata "id:(?P<meta_$1>.+)" --replace-in-metadata "meta_$1" '^.*$' "$_cm_val"
+}
+
+_ytdlp_cookie_args() {
+  [ -n "${YTDLP_COOKIES_BROWSER:-}" ] && _ytdlp_add --cookies-from-browser "$YTDLP_COOKIES_BROWSER"
+  [ -n "${YTDLP_COOKIES_FILE:-}" ] && _ytdlp_add --cookies "$YTDLP_COOKIES_FILE"
+  return 0
+}
+
+_ytdlp_genre_args() { _ytdlp_const_meta genre "${YTDLP_GENRE:-}"; }
+
+# YTDLP_SQUARE_THUMB=1: centre-crop the cover to 1:1 before embedding.
+# Serato and rekordbox show art in square containers; 16:9 YouTube thumbnails
+# get letterboxed or stretched. The crop runs in the thumbnail conversion step,
+# because the embed step copies streams (-c copy) and cannot apply filters.
+_ytdlp_square_thumb_args() {
+  [ "${YTDLP_SQUARE_THUMB:-0}" = "1" ] || return 0
+  _ytdlp_add --convert-thumbnails jpg --ppa \
+    "ThumbnailsConvertor+ffmpeg_o:-c:v mjpeg -qmin 1 -qscale:v 1 -vf crop='min(iw\\,ih):min(iw\\,ih)'"
+}
+
+# Derive a safe archive file name from a URL. Trailing slashes and channel tab
+# suffixes are dropped so ".../@Artist/videos" and ".../@Artist" share one archive.
 _ytdlp_name_from_url() {
-  printf '%s' "$1" | sed 's|.*[/?=]||' | tr -cd 'A-Za-z0-9_.-'
+  printf '%s' "$1" \
+    | sed -E 's|/+$||; s#/(videos|streams|shorts|featured|releases|playlists)$##; s|.*[/?=]||' \
+    | tr -cd 'A-Za-z0-9_.-'
 }
 
 # Return the path to the archive file for a given name, creating the dir if needed
@@ -80,105 +153,137 @@ _ytdlp_archive_path() {
   _ar_name="${YTDLP_ARCHIVE_NAME:-$(_ytdlp_name_from_url "$1")}"
   # Sanitize: spaces/slashes → underscore, strip special chars, max 128 chars
   _ar_safe=$(printf '%s' "$_ar_name" | tr ' /' '__' | tr -cd 'A-Za-z0-9_.-' | cut -c1-128)
+  [ -n "$_ar_safe" ] || _ar_safe=default
   _ar_dir="${HOME}/.local/share/yt-dlp/archives"
   mkdir -p "$_ar_dir"
   printf '%s/%s.txt' "$_ar_dir" "$_ar_safe"
 }
 
+_ytdlp_line_count() {
+  if [ -n "$1" ] && [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else printf '0'; fi
+}
+
 # Print a download summary. $1=archive path, $2=yt-dlp exit code, $3=line count before
 _ytdlp_summary() {
-  _sm_archive="$1"
-  _sm_exit="$2"
-  _sm_before="${3:-0}"
-  if [ -f "$_sm_archive" ]; then
-    _sm_after=$(wc -l < "$_sm_archive" | tr -d ' ')
-    _sm_new=$((_sm_after - _sm_before))
-    printf '\n[yt-dlp] Done: %d new track(s) downloaded.\n' "$_sm_new"
+  if [ -n "$1" ] && [ -f "$1" ]; then
+    printf '\n[yt-dlp] Done: %d new track(s) downloaded.\n' "$(( $(_ytdlp_line_count "$1") - ${3:-0} ))"
   else
     printf '\n[yt-dlp] Done.\n'
   fi
-  [ "$_sm_exit" -ne 0 ] && printf '[yt-dlp] WARNING: yt-dlp exited with code %d (some tracks may have failed).\n' "$_sm_exit"
-}
-
-# Convert HH:MM:SS or MM:SS timestamp to cue sheet MM:SS:00 format
-_ytdlp_ts_to_cue() {
-  _ts_in="$1"
-  # Count colons to determine format
-  _colons=$(printf '%s' "$_ts_in" | tr -cd ':' | wc -c | tr -d ' ')
-  if [ "$_colons" -eq 2 ]; then
-    _h=$(printf '%s' "$_ts_in" | cut -d: -f1)
-    _m=$(printf '%s' "$_ts_in" | cut -d: -f2)
-    _s=$(printf '%s' "$_ts_in" | cut -d: -f3)
-    _total_m=$((_h * 60 + _m))
-  else
-    _total_m=$(printf '%s' "$_ts_in" | cut -d: -f1)
-    _s=$(printf '%s' "$_ts_in" | cut -d: -f2)
+  if [ "$2" -ne 0 ]; then
+    printf '[yt-dlp] WARNING: yt-dlp exited with code %d (some tracks may have failed).\n' "$2"
   fi
-  printf '%02d:%02d:00' "$_total_m" "$_s"
 }
 
-# Generate a .cue sheet from a yt-dlp .description or .info.json file
+# A literal folder name inside an output template: no "/" and "%" escaped as "%%"
+_ytdlp_template_folder() {
+  _tf=$(printf '%s' "$1" | tr '/' '_' | sed 's/%/%%/g')
+  [ -n "$_tf" ] || _tf=Album
+  printf '%s' "$_tf"
+}
+
+# Seconds (may be fractional) → cue sheet MM:SS:FF (75 frames/s; minutes may exceed 59)
+_ytdlp_cue_time() {
+  printf '%s\n' "$1" | awk '{ s = $1 + 0; if (s < 0) s = 0; w = int(s); f = int((s - w) * 75 + 0.0001); if (f > 74) f = 74;
+    printf "%02d:%02d:%02d", int(w / 60), w % 60, f }'
+}
+
+# Timestamp H:MM:SS or MM:SS → seconds
+_ytdlp_ts_to_seconds() {
+  printf '%s\n' "$1" | awk -F: '{ if (NF == 3) print $1 * 3600 + $2 * 60 + $3; else print $1 * 60 + $2 }'
+}
+
+# Append one TRACK block. $1=track number $2=start seconds $3=title $4=cue file
+# "Artist - Track" titles get a PERFORMER line. Double quotes become single quotes.
+_ytdlp_cue_track() {
+  _ct_title=$(printf '%s' "$3" | tr '"' "'" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  printf '  TRACK %02d AUDIO\n' "$1" >> "$4"
+  case "$_ct_title" in
+    ?*' - '?*)
+      printf '    PERFORMER "%s"\n' "${_ct_title%% - *}" >> "$4"
+      printf '    TITLE "%s"\n' "${_ct_title#* - }" >> "$4" ;;
+    *)
+      printf '    TITLE "%s"\n' "$_ct_title" >> "$4" ;;
+  esac
+  printf '    INDEX 01 %s\n' "$(_ytdlp_cue_time "$2")" >> "$4"
+}
+
+# Generate a .cue sheet next to the audio file.
+# Source order: 1) YouTube chapters from .info.json (needs jq)
+#               2) timestamps in the .description file (or info.json description)
 # $1=audio file path  $2=description file  $3=info.json file  $4=cue output path
 _ytdlp_gen_cue() {
   _cue_audio="$1"
   _cue_desc="$2"
   _cue_json="$3"
   _cue_out="$4"
+  _cue_tmp="${_cue_out}.tracks.tmp"
+  : > "$_cue_tmp"
+  _cue_source=''
+  _jq_installed=0
+  command -v jq > /dev/null 2>&1 && _jq_installed=1
+  _have_jq=0
+  [ "$_jq_installed" -eq 1 ] && [ -f "$_cue_json" ] && _have_jq=1
 
-  _cue_title=$(basename "$_cue_audio" | sed 's/\.[^.]*$//')
-  _cue_basename=$(basename "$_cue_audio")
-  _cue_ext=$(printf '%s' "$_cue_audio" | sed 's/.*\.//' | tr 'a-z' 'A-Z')
-
-  printf 'TITLE "%s"\n' "$_cue_title" > "$_cue_out"
-  printf 'FILE "%s" %s\n' "$_cue_basename" "$_cue_ext" >> "$_cue_out"
-
-  _cue_track=1
-
-  # Prefer chapters from info.json if jq is available
-  if command -v jq > /dev/null 2>&1 && [ -f "$_cue_json" ]; then
-    _ch_count=$(jq '.chapters | length // 0' "$_cue_json" 2>/dev/null)
-    if [ "${_ch_count:-0}" -gt 0 ]; then
-      jq -r '.chapters[] | "\(.start_time)\t\(.title)"' "$_cue_json" | \
-      while IFS='	' read -r _start _ctitle; do
-        _sec=$(printf '%s' "$_start" | cut -d. -f1)
-        _cm=$((_sec / 60))
-        _cs=$((_sec % 60))
-        printf '  TRACK %02d AUDIO\n' "$_cue_track" >> "$_cue_out"
-        printf '    TITLE "%s"\n' "$_ctitle" >> "$_cue_out"
-        printf '    INDEX 01 %02d:%02d:00\n' "$_cm" "$_cs" >> "$_cue_out"
-        _cue_track=$((_cue_track + 1))
-      done
-      printf '[yt-dlp] Cue sheet written (from chapters): %s\n' "$_cue_out"
-      return 0
+  # 1) Chapters: "start<TAB>title" lines
+  if [ "$_have_jq" -eq 1 ] && [ "$(jq '.chapters // [] | length' "$_cue_json" 2>/dev/null || echo 0)" -gt 0 ]; then
+    jq -r '.chapters[] | "\(.start_time)\t\(.title)"' "$_cue_json" > "$_cue_tmp.raw"
+    _cue_source=chapters
+  else
+    # 2) Description timestamps
+    if [ -f "$_cue_desc" ]; then
+      cat "$_cue_desc" > "$_cue_tmp.desc"
+    elif [ "$_have_jq" -eq 1 ]; then
+      jq -r '.description // empty' "$_cue_json" > "$_cue_tmp.desc" 2>/dev/null
+    else
+      : > "$_cue_tmp.desc"
     fi
+    : > "$_cue_tmp.raw"
+    _ts_re='([0-9]+:)?[0-9]{1,3}:[0-9]{2}'
+    grep -E "$_ts_re" "$_cue_tmp.desc" | while IFS= read -r _line; do
+      _ts=$(printf '%s\n' "$_line" | grep -oE "$_ts_re" | head -1)
+      [ -n "$_ts" ] || continue
+      # Title = line minus the timestamp, track numbering, empty brackets and separators
+      _t=$(printf '%s\n' "$_line" | sed -E \
+        -e "s/$_ts_re//" \
+        -e 's/^[[:space:]]*[0-9]+[.)][[:space:]]*//' \
+        -e 's/^[[:space:]]*[[(][[:space:]]*[])]//' \
+        -e 's/^[[:space:]]*(-|–|—|[|]|:)[[:space:]]*//')
+      printf '%s\t%s\n' "$(_ytdlp_ts_to_seconds "$_ts")" "$_t" >> "$_cue_tmp.raw"
+    done
+    rm -f "$_cue_tmp.desc"
+    [ -s "$_cue_tmp.raw" ] && _cue_source=description
   fi
 
-  # Fall back to parsing timestamps from description file
-  if [ ! -f "$_cue_desc" ]; then
-    printf '[yt-dlp] No description or chapters found — cue sheet not generated.\n' >&2
+  if [ -z "$_cue_source" ]; then
+    rm -f "$_cue_tmp" "$_cue_tmp.raw"
+    if [ "$_jq_installed" -eq 0 ]; then
+      printf '[yt-dlp] No description timestamps found (install jq to also read YouTube chapters) — cue sheet not generated.\n' >&2
+    else
+      printf '[yt-dlp] No chapters or description timestamps found — cue sheet not generated.\n' >&2
+    fi
     return 1
   fi
 
-  # Match lines containing MM:SS or HH:MM:SS anywhere
-  grep -E '([0-9]+:)?[0-9]{1,2}:[0-9]{2}' "$_cue_desc" | \
-  while IFS= read -r _line; do
-    _ts=$(printf '%s' "$_line" | grep -oE '([0-9]+:)?[0-9]{1,2}:[0-9]{2}' | head -1)
-    # Strip timestamp and surrounding punctuation/numbering from line to get title
-    _ctitle=$(printf '%s' "$_line" \
-      | sed -E 's/^[[:space:]]*[0-9]+\.[[:space:]]*//' \
-      | sed -E 's/([0-9]+:)?[0-9]{1,2}:[0-9]{2}//' \
-      | sed -E 's/^[[:space:]]*[-–—][[:space:]]*//' \
-      | sed 's/^[[:space:]]*//' \
-      | sed 's/[[:space:]]*$//')
-    [ -z "$_ts" ] && continue
-    _cue_ts=$(_ytdlp_ts_to_cue "$_ts")
-    printf '  TRACK %02d AUDIO\n' "$_cue_track" >> "$_cue_out"
-    printf '    TITLE "%s"\n' "$_ctitle" >> "$_cue_out"
-    printf '    INDEX 01 %s\n' "$_cue_ts" >> "$_cue_out"
-    _cue_track=$((_cue_track + 1))
-  done
+  _cue_n=1
+  while IFS='	' read -r _start _ctitle; do
+    _ytdlp_cue_track "$_cue_n" "$_start" "$_ctitle" "$_cue_tmp"
+    _cue_n=$((_cue_n + 1))
+  done < "$_cue_tmp.raw"
 
-  printf '[yt-dlp] Cue sheet written (from description): %s\n' "$_cue_out"
+  _cue_file=$(basename "$_cue_audio")
+  _cue_title=$(printf '%s' "${_cue_file%.*}" | tr '"' "'")
+  case "$_cue_file" in
+    *.[mM][pP]3) _cue_type=MP3 ;;
+    *) _cue_type=WAVE ;;              # cue spec: lossless files (FLAC) use WAVE
+  esac
+  {
+    printf 'TITLE "%s"\n' "$_cue_title"
+    printf 'FILE "%s" %s\n' "$_cue_file" "$_cue_type"
+    cat "$_cue_tmp"
+  } > "$_cue_out"
+  rm -f "$_cue_tmp" "$_cue_tmp.raw"
+  printf '[yt-dlp] Cue sheet written (from %s): %s\n' "$_cue_source" "$_cue_out"
 }
 
 
@@ -188,35 +293,20 @@ _ytdlp_gen_cue() {
 # Usage: dlsong <url> [outdir]
 #
 # The "Artist - Title" video title format is the de-facto standard on YouTube
-# for music uploads. --metadata-from-title splits it into separate TPE1/TIT2
-# ID3 fields so Mixxx, Serato, and rekordbox each get discrete Artist + Title
-# columns rather than the full string landing in the Title field only.
+# for music uploads. The title is split into separate TPE1/TIT2 ID3 fields so
+# Mixxx, Serato, and rekordbox each get discrete Artist + Title columns rather
+# than the full string landing in the Title field only.
 dlsong() {
-  _url="$1"
-  _out="$(_ytdlp_outdir "${2:-}")"
-  _cookies=""
-  [ -n "${YTDLP_COOKIES_BROWSER:-}" ] && _cookies="--cookies-from-browser ${YTDLP_COOKIES_BROWSER}"
-  _genre_args=""
-  [ -n "${YTDLP_GENRE:-}" ] && _genre_args="--parse-metadata genre:${YTDLP_GENRE}"
-  _thumb_args=""
-  # YTDLP_SQUARE_THUMB=1 crops the thumbnail to a 1:1 square before embedding.
-  # Serato and rekordbox display art in square containers — non-square APIC art
-  # gets letterboxed or stretched depending on the software version.
-  [ "${YTDLP_SQUARE_THUMB:-0}" = "1" ] && _thumb_args='--ppa EmbedThumbnail:-vf crop=min(iw\,ih):min(iw\,ih)'
-
-  # shellcheck disable=SC2086
-  yt-dlp \
-    -x \
-    --audio-format mp3 \
-    --audio-quality 0 \
-    --embed-thumbnail \
-    --add-metadata \
-    --metadata-from-title "(?P<artist>.+?) - (?P<title>.+)" \
-    $genre_args \
-    $thumb_args \
-    $cookies \
-    --output "${_out}/%(title)s.%(ext)s" \
-    "$_url"
+  [ -n "${1:-}" ] || { _ytdlp_usage 'dlsong <url> [outdir]'; return 2; }
+  _ytdlp_check || return 1
+  _ytdlp_reset
+  _ytdlp_audio_args mp3
+  _ytdlp_title_parse
+  _ytdlp_genre_args
+  _ytdlp_square_thumb_args
+  _ytdlp_cookie_args
+  _ytdlp_add --no-playlist -P "$(_ytdlp_outdir "${2:-}")" -o '%(title)s.%(ext)s' "$1"
+  _ytdlp_run
 }
 
 # Download a single track as lossless FLAC.
@@ -227,25 +317,16 @@ dlsong() {
 # use MP3 for CDJ/XDJ export workflows. Best used for archiving or software
 # players (Mixxx, VLC, foobar2000) where lossless quality matters.
 dlflac() {
-  _url="$1"
-  _out="$(_ytdlp_outdir "${2:-}")"
-  _cookies=""
-  [ -n "${YTDLP_COOKIES_BROWSER:-}" ] && _cookies="--cookies-from-browser ${YTDLP_COOKIES_BROWSER}"
-  _genre_args=""
-  [ -n "${YTDLP_GENRE:-}" ] && _genre_args="--parse-metadata genre:${YTDLP_GENRE}"
-
-  # shellcheck disable=SC2086
-  yt-dlp \
-    -x \
-    --audio-format flac \
-    --audio-quality 0 \
-    --embed-thumbnail \
-    --add-metadata \
-    --metadata-from-title "(?P<artist>.+?) - (?P<title>.+)" \
-    $genre_args \
-    $cookies \
-    --output "${_out}/%(title)s.%(ext)s" \
-    "$_url"
+  [ -n "${1:-}" ] || { _ytdlp_usage 'dlflac <url> [outdir]'; return 2; }
+  _ytdlp_check || return 1
+  _ytdlp_reset
+  _ytdlp_audio_args flac
+  _ytdlp_title_parse
+  _ytdlp_genre_args
+  _ytdlp_square_thumb_args
+  _ytdlp_cookie_args
+  _ytdlp_add --no-playlist -P "$(_ytdlp_outdir "${2:-}")" -o '%(title)s.%(ext)s' "$1"
+  _ytdlp_run
 }
 
 # Download a video (music video, live DJ set, festival recording) as MP4.
@@ -256,22 +337,15 @@ dlflac() {
 #   - VirtualDJ and Serato Video both support MP4/H.264
 # Override format: YTDLP_VIDEO_FORMAT="bestvideo[height<=1080]+bestaudio/best"
 dlvideo() {
-  _url="$1"
-  _out="$(_ytdlp_outdir "${2:-}")"
-  _fmt="${YTDLP_VIDEO_FORMAT:-bestvideo+bestaudio/best}"
-  _cookies=""
-  [ -n "${YTDLP_COOKIES_BROWSER:-}" ] && _cookies="--cookies-from-browser ${YTDLP_COOKIES_BROWSER}"
-
-  # shellcheck disable=SC2086
-  yt-dlp \
-    --format "$_fmt" \
-    --merge-output-format mp4 \
-    --embed-thumbnail \
-    --add-metadata \
-    --metadata-from-title "(?P<artist>.+?) - (?P<title>.+)" \
-    $cookies \
-    --output "${_out}/%(title)s.%(ext)s" \
-    "$_url"
+  [ -n "${1:-}" ] || { _ytdlp_usage 'dlvideo <url> [outdir]'; return 2; }
+  _ytdlp_check || return 1
+  _ytdlp_reset
+  _ytdlp_add --format "${YTDLP_VIDEO_FORMAT:-bestvideo+bestaudio/best}" \
+    --merge-output-format mp4 --embed-thumbnail --embed-metadata
+  _ytdlp_title_parse
+  _ytdlp_cookie_args
+  _ytdlp_add --no-playlist -P "$(_ytdlp_outdir "${2:-}")" -o '%(title)s.%(ext)s' "$1"
+  _ytdlp_run
 }
 
 # Download a full playlist as MP3s with track numbers, archive, and progress summary.
@@ -290,41 +364,28 @@ dlvideo() {
 # downloads resume without re-downloading completed tracks. Archive files live
 # in ~/.local/share/yt-dlp/archives/ and are keyed by playlist ID.
 dlplaylist() {
-  _url="$1"
-  _out="$(_ytdlp_outdir "${2:-}")"
-  _cookies=""
-  [ -n "${YTDLP_COOKIES_BROWSER:-}" ] && _cookies="--cookies-from-browser ${YTDLP_COOKIES_BROWSER}"
-  _genre_args=""
-  [ -n "${YTDLP_GENRE:-}" ] && _genre_args="--parse-metadata genre:${YTDLP_GENRE}"
-  _thumb_args=""
-  [ "${YTDLP_SQUARE_THUMB:-0}" = "1" ] && _thumb_args='--ppa EmbedThumbnail:-vf crop=min(iw\,ih):min(iw\,ih)'
-  _archive_args=""
-  _archive_file=""
-  _before=0
+  [ -n "${1:-}" ] || { _ytdlp_usage 'dlplaylist <url> [outdir]'; return 2; }
+  _ytdlp_check || return 1
+  _ytdlp_reset
+  _ytdlp_audio_args mp3
+  _ytdlp_title_parse
+  _ytdlp_add --parse-metadata '%(playlist_index)s:%(track_number)s'
+  _ytdlp_genre_args
+  _ytdlp_square_thumb_args
+  _ytdlp_cookie_args
+  _pl_archive=''
+  _pl_before=0
   if [ "${YTDLP_ARCHIVE:-0}" = "1" ]; then
-    _archive_file="$(_ytdlp_archive_path "$_url")"
-    [ -f "$_archive_file" ] && _before=$(wc -l < "$_archive_file" | tr -d ' ')
-    _archive_args="--download-archive ${_archive_file}"
+    _pl_archive=$(_ytdlp_archive_path "$1")
+    _pl_before=$(_ytdlp_line_count "$_pl_archive")
+    _ytdlp_add --download-archive "$_pl_archive"
   fi
-
-  # shellcheck disable=SC2086
-  yt-dlp \
-    -x \
-    --audio-format mp3 \
-    --audio-quality 0 \
-    --embed-thumbnail \
-    --add-metadata \
-    --metadata-from-title "(?P<artist>.+?) - (?P<title>.+)" \
-    --parse-metadata "%(playlist_index)s:%(track_number)s" \
-    $genre_args \
-    $thumb_args \
-    $archive_args \
-    $cookies \
-    --output "${_out}/%(playlist_title)s/%(playlist_index)02d - %(title)s.%(ext)s" \
-    --yes-playlist \
-    "$_url"
-
-  _ytdlp_summary "$_archive_file" "$?" "$_before"
+  _ytdlp_add --yes-playlist -P "$(_ytdlp_outdir "${2:-}")" \
+    -o '%(playlist_title)s/%(playlist_index)02d - %(title)s.%(ext)s' "$1"
+  _ytdlp_run
+  _pl_ec=$?
+  _ytdlp_summary "$_pl_archive" "$_pl_ec" "$_pl_before"
+  return "$_pl_ec"
 }
 
 # Download a playlist and tag every track with an explicit album name.
@@ -339,43 +400,33 @@ dlplaylist() {
 # Set YTDLP_ALBUM_ARTIST="Various Artists" to write the TPE2 frame explicitly.
 # YTDLP_ARCHIVE=1 enables resume on interrupted downloads.
 dlalbum() {
-  _url="$1"
-  _album="$2"
-  _out="$(_ytdlp_outdir "${3:-}")"
-  _cookies=""
-  [ -n "${YTDLP_COOKIES_BROWSER:-}" ] && _cookies="--cookies-from-browser ${YTDLP_COOKIES_BROWSER}"
-  _genre_args=""
-  [ -n "${YTDLP_GENRE:-}" ] && _genre_args="--parse-metadata genre:${YTDLP_GENRE}"
-  _aalb_args=""
-  [ -n "${YTDLP_ALBUM_ARTIST:-}" ] && _aalb_args="--parse-metadata album_artist:${YTDLP_ALBUM_ARTIST}"
-  _archive_args=""
-  _archive_file=""
-  _before=0
-  if [ "${YTDLP_ARCHIVE:-0}" = "1" ]; then
-    _archive_file="$(_ytdlp_archive_path "${YTDLP_ARCHIVE_NAME:-$_album}")"
-    [ -f "$_archive_file" ] && _before=$(wc -l < "$_archive_file" | tr -d ' ')
-    _archive_args="--download-archive ${_archive_file}"
+  if [ -z "${1:-}" ] || [ -z "${2:-}" ]; then
+    _ytdlp_usage 'dlalbum <url> <album_name> [outdir]'; return 2
   fi
-
-  # shellcheck disable=SC2086
-  yt-dlp \
-    -x \
-    --audio-format mp3 \
-    --audio-quality 0 \
-    --embed-thumbnail \
-    --add-metadata \
-    --metadata-from-title "(?P<artist>.+?) - (?P<title>.+)" \
-    --parse-metadata "%(playlist_index)s:%(track_number)s" \
-    --parse-metadata "album:${_album}" \
-    $aalb_args \
-    $genre_args \
-    $archive_args \
-    $cookies \
-    --output "${_out}/${_album}/%(playlist_index)02d - %(title)s.%(ext)s" \
-    --yes-playlist \
-    "$_url"
-
-  _ytdlp_summary "$_archive_file" "$?" "$_before"
+  _ytdlp_check || return 1
+  _ytdlp_reset
+  _ytdlp_audio_args mp3
+  _ytdlp_title_parse
+  _ytdlp_add --parse-metadata '%(playlist_index)s:%(track_number)s'
+  _ytdlp_const_meta album "$2"
+  _ytdlp_const_meta album_artist "${YTDLP_ALBUM_ARTIST:-}"
+  _ytdlp_genre_args
+  _ytdlp_square_thumb_args
+  _ytdlp_cookie_args
+  _al_archive=''
+  _al_before=0
+  if [ "${YTDLP_ARCHIVE:-0}" = "1" ]; then
+    # The album name is used as-is (not parsed like a URL)
+    _al_archive=$(YTDLP_ARCHIVE_NAME="${YTDLP_ARCHIVE_NAME:-$2}"; _ytdlp_archive_path "$2")
+    _al_before=$(_ytdlp_line_count "$_al_archive")
+    _ytdlp_add --download-archive "$_al_archive"
+  fi
+  _ytdlp_add --yes-playlist -P "$(_ytdlp_outdir "${3:-}")" \
+    -o "$(_ytdlp_template_folder "$2")/%(playlist_index)02d - %(title)s.%(ext)s" "$1"
+  _ytdlp_run
+  _al_ec=$?
+  _ytdlp_summary "$_al_archive" "$_al_ec" "$_al_before"
+  return "$_al_ec"
 }
 
 # Download an entire YouTube channel or artist page as MP3s.
@@ -384,6 +435,7 @@ dlalbum() {
 # Archive is ALWAYS enabled for channels — channels can have thousands of
 # videos and re-downloading without an archive is almost never correct.
 # Archive file: ~/.local/share/yt-dlp/archives/<channel_handle>.txt
+# (".../@Artist" and ".../@Artist/videos" share the same archive)
 #
 # Output is organized as: outdir/Channel Name/YYYYMMDD - Title.mp3
 # The upload date prefix gives chronological sort in any file manager or
@@ -395,35 +447,23 @@ dlalbum() {
 #
 # Works with SoundCloud profiles: dlchannel "https://soundcloud.com/artist"
 dlchannel() {
-  _url="$1"
-  _out="$(_ytdlp_outdir "${2:-}")"
-  _cookies=""
-  [ -n "${YTDLP_COOKIES_BROWSER:-}" ] && _cookies="--cookies-from-browser ${YTDLP_COOKIES_BROWSER}"
-  _genre_args=""
-  [ -n "${YTDLP_GENRE:-}" ] && _genre_args="--parse-metadata genre:${YTDLP_GENRE}"
-  _date_args=""
-  [ -n "${YTDLP_DATE_AFTER:-}" ] && _date_args="--dateafter ${YTDLP_DATE_AFTER}"
-  _archive_file="$(_ytdlp_archive_path "$_url")"
-  _before=0
-  [ -f "$_archive_file" ] && _before=$(wc -l < "$_archive_file" | tr -d ' ')
-
-  # shellcheck disable=SC2086
-  yt-dlp \
-    -x \
-    --audio-format mp3 \
-    --audio-quality 0 \
-    --embed-thumbnail \
-    --add-metadata \
-    --metadata-from-title "(?P<artist>.+?) - (?P<title>.+)" \
-    $genre_args \
-    $date_args \
-    $cookies \
-    --download-archive "$_archive_file" \
-    --output "${_out}/%(uploader)s/%(upload_date)s - %(title)s.%(ext)s" \
-    --yes-playlist \
-    "$_url"
-
-  _ytdlp_summary "$_archive_file" "$?" "$_before"
+  [ -n "${1:-}" ] || { _ytdlp_usage 'dlchannel <url> [outdir]'; return 2; }
+  _ytdlp_check || return 1
+  _ytdlp_reset
+  _ytdlp_audio_args mp3
+  _ytdlp_title_parse
+  _ytdlp_genre_args
+  _ytdlp_square_thumb_args
+  _ytdlp_cookie_args
+  [ -n "${YTDLP_DATE_AFTER:-}" ] && _ytdlp_add --dateafter "$YTDLP_DATE_AFTER"
+  _ch_archive=$(_ytdlp_archive_path "$1")
+  _ch_before=$(_ytdlp_line_count "$_ch_archive")
+  _ytdlp_add --download-archive "$_ch_archive" --yes-playlist -P "$(_ytdlp_outdir "${2:-}")" \
+    -o '%(uploader)s/%(upload_date)s - %(title)s.%(ext)s' "$1"
+  _ytdlp_run
+  _ch_ec=$?
+  _ytdlp_summary "$_ch_archive" "$_ch_ec" "$_ch_before"
+  return "$_ch_ec"
 }
 
 # Search YouTube by name and download the top result as MP3.
@@ -436,23 +476,16 @@ dlchannel() {
 # Also works for SoundCloud search: YTDLP_SEARCH_PREFIX=scsearch dlsearch "query"
 # And Bandcamp: individual track URLs work directly with dlsong.
 dlsearch() {
-  _query="$1"
-  _out="$(_ytdlp_outdir "${2:-}")"
-  _cookies=""
-  [ -n "${YTDLP_COOKIES_BROWSER:-}" ] && _cookies="--cookies-from-browser ${YTDLP_COOKIES_BROWSER}"
-  _prefix="${YTDLP_SEARCH_PREFIX:-ytsearch}"
-
-  # shellcheck disable=SC2086
-  yt-dlp \
-    -x \
-    --audio-format mp3 \
-    --audio-quality 0 \
-    --embed-thumbnail \
-    --add-metadata \
-    --metadata-from-title "(?P<artist>.+?) - (?P<title>.+)" \
-    $cookies \
-    --output "${_out}/%(title)s.%(ext)s" \
-    "${_prefix}1:${_query}"
+  [ -n "${1:-}" ] || { _ytdlp_usage 'dlsearch <query> [outdir]'; return 2; }
+  _ytdlp_check || return 1
+  _ytdlp_reset
+  _ytdlp_audio_args mp3
+  _ytdlp_title_parse
+  _ytdlp_genre_args
+  _ytdlp_square_thumb_args
+  _ytdlp_cookie_args
+  _ytdlp_add -P "$(_ytdlp_outdir "${2:-}")" -o '%(title)s.%(ext)s' "${YTDLP_SEARCH_PREFIX:-ytsearch}1:$1"
+  _ytdlp_run
 }
 
 # Download a DJ mix or live set as a single audio file + generate a .cue sheet.
@@ -472,42 +505,33 @@ dlsearch() {
 #
 # YTDLP_MIX_FORMAT=flac — download as lossless FLAC instead of MP3
 dlmix() {
-  _url="$1"
-  _out="$(_ytdlp_outdir "${2:-}")"
-  _fmt="${YTDLP_MIX_FORMAT:-mp3}"
-  _cookies=""
-  [ -n "${YTDLP_COOKIES_BROWSER:-}" ] && _cookies="--cookies-from-browser ${YTDLP_COOKIES_BROWSER}"
+  [ -n "${1:-}" ] || { _ytdlp_usage 'dlmix <url> [outdir]'; return 2; }
+  _ytdlp_check || return 1
+  # yt-dlp writes the final file path here, so we know exactly which file
+  # belongs to this download (no guessing from the folder contents).
+  _mx_pathfile=$(mktemp "${TMPDIR:-/tmp}/dlmix.XXXXXX") || return 1
+  _ytdlp_reset
+  _ytdlp_audio_args "${YTDLP_MIX_FORMAT:-mp3}"
+  _ytdlp_genre_args
+  _ytdlp_square_thumb_args
+  _ytdlp_cookie_args
+  _ytdlp_add --write-description --write-info-json --no-playlist \
+    --print-to-file after_move:filepath "$_mx_pathfile" \
+    -P "$(_ytdlp_outdir "${2:-}")" -o '%(title)s.%(ext)s' "$1"
+  _ytdlp_run
+  _mx_ec=$?
 
-  # shellcheck disable=SC2086
-  yt-dlp \
-    -x \
-    --audio-format "$_fmt" \
-    --audio-quality 0 \
-    --embed-thumbnail \
-    --add-metadata \
-    --write-description \
-    --write-info-json \
-    --no-playlist \
-    $cookies \
-    --output "${_out}/%(title)s.%(ext)s" \
-    "$_url"
-
-  _mix_ec=$?
-
-  # Locate the downloaded files (yt-dlp writes .description and .info.json
-  # alongside the audio file using the same base name)
-  _mix_base="${_out}/%(title)s"
-  # Derive actual base name from info.json if present
-  _mix_json=$(ls "${_out}"/*.info.json 2>/dev/null | tail -1)
-  if [ -n "$_mix_json" ]; then
-    _mix_base="${_mix_json%.info.json}"
-    _mix_desc="${_mix_base}.description"
-    _mix_audio="${_mix_base}.${_fmt}"
-    _mix_cue="${_mix_base}.cue"
-    _ytdlp_gen_cue "$_mix_audio" "$_mix_desc" "$_mix_json" "$_mix_cue"
+  _mx_audio=$(grep -v '^$' "$_mx_pathfile" | tail -1)
+  rm -f "$_mx_pathfile"
+  if [ -n "$_mx_audio" ] && [ -f "$_mx_audio" ]; then
+    _mx_base="${_mx_audio%.*}"
+    _ytdlp_gen_cue "$_mx_audio" "${_mx_base}.description" "${_mx_base}.info.json" "${_mx_base}.cue"
   else
-    printf '[yt-dlp] Could not locate .info.json — skipping cue sheet generation.\n' >&2
+    printf '[yt-dlp] Could not locate the downloaded file — skipping cue sheet generation.\n' >&2
   fi
 
-  [ "$_mix_ec" -ne 0 ] && printf '[yt-dlp] WARNING: yt-dlp exited with code %d.\n' "$_mix_ec"
+  if [ "$_mx_ec" -ne 0 ]; then
+    printf '[yt-dlp] WARNING: yt-dlp exited with code %d.\n' "$_mx_ec"
+  fi
+  return "$_mx_ec"
 }
